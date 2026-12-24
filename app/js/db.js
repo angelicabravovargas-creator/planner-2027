@@ -2,9 +2,9 @@
 // Nada sale del dispositivo: no hay servidor ni sincronización remota.
 
 const DB_NAME = 'planner-2027';
-const DB_VERSION = 1;
-export const STORES = ['pages', 'ink', 'meta'];
-const KEY_PATHS = { pages: 'id', ink: 'id', meta: 'key' };
+const DB_VERSION = 2;
+export const STORES = ['pages', 'ink', 'meta', 'records'];
+const KEY_PATHS = { pages: 'id', ink: 'id', meta: 'key', records: 'id' };
 
 let dbPromise = null;
 
@@ -16,7 +16,8 @@ export function openDb() {
       const db = req.result;
       for (const name of STORES) {
         if (!db.objectStoreNames.contains(name)) {
-          db.createObjectStore(name, { keyPath: KEY_PATHS[name] });
+          const os = db.createObjectStore(name, { keyPath: KEY_PATHS[name] });
+          if (name === 'records') os.createIndex('type', 'type');
         }
       }
     };
@@ -99,6 +100,30 @@ export async function applyAtomically(changes) {
     for (const rec of changes[name].put || []) os.put(rec);
   }
   return done(tx);
+}
+
+// ---------- Registros (hábitos, tareas, metas, turnos…) ----------
+export async function listRecords(type, { includeDeleted = false } = {}) {
+  const db = await openDb();
+  const all = await request(db.transaction('records').objectStore('records').index('type').getAll(type));
+  return includeDeleted ? all : all.filter((r) => !r.deleted);
+}
+
+export function newId(prefix) {
+  const rnd = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`).replace(/-/g, '').slice(0, 12);
+  return `${prefix}_${rnd}`;
+}
+
+export async function saveRecord(rec) {
+  const now = Date.now();
+  const out = { createdAt: now, ...rec, updatedAt: now };
+  await put('records', out);
+  return out;
+}
+
+// Borrado con «lápida»: así un respaldo antiguo no vuelve a crear lo eliminado.
+export async function deleteRecord(rec) {
+  await put('records', { id: rec.id, type: rec.type, deleted: true, updatedAt: Date.now() });
 }
 
 export async function getMeta(key, fallback = null) {

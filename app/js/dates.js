@@ -114,6 +114,38 @@ export function formatLong(id) {
   return `${WEEKDAYS[weekdayIndex(id)]} ${p.d} de ${MONTHS[p.m - 1]}`;
 }
 
+// Días entre dos fechas (b − a).
+export function diffDays(a, b) {
+  return Math.round((utc(b) - utc(a)) / 86400000);
+}
+
+// Lista de fechas desde a hasta b, ambas incluidas.
+export function range(a, b) {
+  const out = [];
+  for (let id = a; id <= b; id = addDays(id, 1)) out.push(id);
+  return out;
+}
+
+export function monthRange(y, m) {
+  return [ymd(y, m, 1), ymd(y, m, daysInMonth(y, m))];
+}
+
+// Lunes de cada semana que toca 2027 (desde el 28-12-2026 hasta el 27-12-2027).
+export function weeksOfYear(year = YEAR) {
+  const out = [];
+  for (let id = weekStart(`${year}-01-01`); id <= `${year}-12-31`; id = addDays(id, 7)) out.push(id);
+  return out;
+}
+
+export function quarterOf(m) {
+  return Math.floor((m - 1) / 3) + 1;
+}
+
+export function formatShort(id) {
+  const p = parseId(id);
+  return `${p.d} ${MONTHS[p.m - 1].slice(0, 3)}`;
+}
+
 export function yearProgress(id) {
   const p = parseId(id);
   const doy = dayOfYear(id);

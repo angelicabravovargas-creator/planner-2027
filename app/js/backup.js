@@ -4,9 +4,9 @@
 
 export const BACKUP_FORMAT = 'planner-2027-backup';
 export const BACKUP_VERSION = 1;
-const KEY_PATHS = { pages: 'id', ink: 'id', meta: 'key' };
+const KEY_PATHS = { pages: 'id', ink: 'id', meta: 'key', records: 'id' };
 // Metadatos que describen al propio dispositivo y no deben viajar en un respaldo.
-const LOCAL_ONLY_META = new Set(['lastBackup']);
+const LOCAL_ONLY_META = new Set(['lastBackup', 'lock']);
 
 export function buildBackup(everything, { appVersion, now = new Date() } = {}) {
   const stores = {};
@@ -102,14 +102,14 @@ export function planReplace(current, incoming) {
 
 // Entrega el archivo: en iPad/iPhone abre la hoja «Compartir» (Guardar en Archivos,
 // iCloud Drive, AirDrop); en computador lo descarga.
-export async function deliverFile(text, fileName) {
-  const blob = new Blob([text], { type: 'application/json' });
-  const file = new File([blob], fileName, { type: 'application/json' });
+export async function deliverFile(text, fileName, { type = 'application/json', title = 'Respaldo Planner 2027' } = {}) {
+  const blob = new Blob([text], { type });
+  const file = new File([blob], fileName, { type });
   const isTouchApple = /iPad|iPhone|iPod/.test(navigator.userAgent)
     || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   if (isTouchApple && navigator.canShare && navigator.canShare({ files: [file] })) {
     try {
-      await navigator.share({ files: [file], title: 'Respaldo Planner 2027' });
+      await navigator.share({ files: [file], title });
       return 'shared';
     } catch (err) {
       if (err && err.name === 'AbortError') return 'cancelled';

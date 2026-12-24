@@ -10,7 +10,31 @@ export const TOOLS = {
   pencil: { label: 'Lápiz', alpha: 0.78, pressure: (p) => 0.55 + 0.6 * p },
   highlighter: { label: 'Resaltador', alpha: 0.32 },
   eraser: { label: 'Borrador' },
+  lasso: { label: 'Lazo' },
 };
+
+export function pointInPolygon(x, y, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 2; i < poly.length; j = i, i += 2) {
+    const xi = poly[i], yi = poly[i + 1], xj = poly[j], yj = poly[j + 1];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi || 1e-9) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+// Trazos cuyo 50 % o más de puntos queda dentro del lazo.
+export function strokesInLasso(strokes, poly) {
+  return strokes.filter((s) => {
+    let inside = 0;
+    const n = s.p.length / 3;
+    for (let i = 0; i < s.p.length; i += 3) if (pointInPolygon(s.p[i], s.p[i + 1], poly)) inside++;
+    return n && inside / n >= 0.5;
+  });
+}
+
+export function translateStroke(s, dx, dy) {
+  for (let i = 0; i < s.p.length; i += 3) { s.p[i] = round1(s.p[i] + dx); s.p[i + 1] = round1(s.p[i + 1] + dy); }
+}
 
 const round1 = (v) => Math.round(v * 10) / 10;
 const round2 = (v) => Math.round(v * 100) / 100;
@@ -116,6 +140,7 @@ export class InkLayer {
     this.active = null;        // trazo en curso
     this.gestures = new Map(); // toques de dedo en curso (desplazamiento o toque)
     this.lastPenTime = 0;
+    this.selection = null;     // trazos elegidos con el lazo
 
     this.base = this._canvas('ink-base');
     this.live = this._canvas('ink-live');
@@ -189,6 +214,9 @@ export class InkLayer {
         this.strokes.splice(op.items[i].index, 0, op.items[i].stroke);
       }
     } else if (op.type === 'clear') this.strokes = op.items.slice();
+    else if (op.type === 'move') for (const st of op.items) translateStroke(st, -op.dx, -op.dy);
+    this.selection = null;
+    this.ctxLive.clearRect(0, 0, this.W, this.H);
     this.redoStack.push(op);
     this.redraw();
     this.onChange(this.strokes);
@@ -202,6 +230,9 @@ export class InkLayer {
       const remove = new Set(op.items.map((i) => i.stroke));
       this.strokes = this.strokes.filter((s) => !remove.has(s));
     } else if (op.type === 'clear') this.strokes = [];
+    else if (op.type === 'move') for (const st of op.items) translateStroke(st, op.dx, op.dy);
+    this.selection = null;
+    this.ctxLive.clearRect(0, 0, this.W, this.H);
     this.undoStack.push(op);
     this.redraw();
     this.onChange(this.strokes);
@@ -251,6 +282,18 @@ export class InkLayer {
       if (e.pointerType === 'pen') this.gestures.clear();
       el_capture(this.live, e.pointerId);
       const pt = this._point(e);
+      if (this.tool === 'lasso') {
+        const b = this.selection && this.selection.box;
+        if (b && pt.x >= b.minX - 12 && pt.x <= b.maxX + 12 && pt.y >= b.minY - 12 && pt.y <= b.maxY + 12) {
+          this.active = { id: e.pointerId, move: true, x0: pt.x, y0: pt.y, dx: 0, dy: 0 };
+        } else {
+          this.selection = null;
+          this.active = { id: e.pointerId, lasso: true, pts: [pt.x, pt.y] };
+          this._drawLasso();
+        }
+        return;
+      }
+      if (this.selection) { this.selection = null; this.ctxLive.clearRect(0, 0, this.W, this.H); }
       if (this.tool === 'eraser') {
         this.active = { id: e.pointerId, eraser: true, items: [] };
         this._eraseAt(pt.x, pt.y);
@@ -281,6 +324,21 @@ export class InkLayer {
       const list = events.length ? events : [e];
       if (this.active.eraser) {
         for (const ev of list) { const pt = this._point(ev); this._eraseAt(pt.x, pt.y); }
+        return;
+      }
+      if (this.active.lasso) {
+        for (const ev of list) { const pt = this._point(ev); this.active.pts.push(pt.x, pt.y); }
+        this._drawLasso();
+        return;
+      }
+      if (this.active.move) {
+        const pt = this._point(e);
+        const ddx = pt.x - this.active.x0 - this.active.dx, ddy = pt.y - this.active.y0 - this.active.dy;
+        for (const st of this.selection.strokes) translateStroke(st, ddx, ddy);
+        this.active.dx += ddx; this.active.dy += ddy;
+        this.selection.box = this._box(this.selection.strokes);
+        this.redraw();
+        this._drawSelection();
         return;
       }
       const p = this.active.stroke.p;
@@ -314,6 +372,18 @@ export class InkLayer {
         if (a.items.length) this._record({ type: 'erase', items: a.items });
         return;
       }
+      if (a.lasso) {
+        if (e.pointerType !== 'pen' && a.pts.length <= 6) { this.onTap(e.clientX, e.clientY, this.live); return; }
+        const picked = a.pts.length >= 6 ? strokesInLasso(this.strokes, a.pts) : [];
+        this.selection = picked.length ? { strokes: picked, box: this._box(picked) } : null;
+        this._drawSelection();
+        return;
+      }
+      if (a.move) {
+        if (a.dx || a.dy) this._record({ type: 'move', items: this.selection.strokes.slice(), dx: a.dx, dy: a.dy });
+        this._drawSelection();
+        return;
+      }
       if (cancelled && a.stroke.p.length < 9) return; // toque accidental cancelado por el sistema
       // Con dedo o ratón, un toque sin movimiento es un clic (enlaces, casillas), no un punto.
       if (e.pointerType !== 'pen' && a.stroke.p.length <= 6) {
@@ -335,6 +405,52 @@ export class InkLayer {
     const s = this.active.stroke;
     this.ctxLive.clearRect(0, 0, this.W, this.H);
     drawStroke(this.ctxLive, s);
+  }
+
+  _box(list) {
+    const b = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+    for (const st of list) {
+      const sb = strokeBounds(st);
+      b.minX = Math.min(b.minX, sb.minX); b.minY = Math.min(b.minY, sb.minY);
+      b.maxX = Math.max(b.maxX, sb.maxX); b.maxY = Math.max(b.maxY, sb.maxY);
+    }
+    return b;
+  }
+
+  _drawLasso() {
+    const ctx = this.ctxLive;
+    const p = this.active.pts;
+    ctx.clearRect(0, 0, this.W, this.H);
+    ctx.save();
+    ctx.setLineDash([6, 5]);
+    ctx.strokeStyle = 'rgba(128,100,91,0.8)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(p[0], p[1]);
+    for (let i = 2; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  _drawSelection() {
+    const ctx = this.ctxLive;
+    ctx.clearRect(0, 0, this.W, this.H);
+    if (!this.selection) return;
+    const b = this.selection.box;
+    ctx.save();
+    ctx.setLineDash([6, 5]);
+    ctx.strokeStyle = 'rgba(181,86,106,0.9)';
+    ctx.fillStyle = 'rgba(224,182,183,0.12)';
+    ctx.lineWidth = 1.4;
+    ctx.fillRect(b.minX - 8, b.minY - 8, b.maxX - b.minX + 16, b.maxY - b.minY + 16);
+    ctx.strokeRect(b.minX - 8, b.minY - 8, b.maxX - b.minX + 16, b.maxY - b.minY + 16);
+    ctx.restore();
+  }
+
+  clearSelection() {
+    if (!this.selection) return;
+    this.selection = null;
+    this.ctxLive.clearRect(0, 0, this.W, this.H);
   }
 
   _eraseAt(x, y) {
